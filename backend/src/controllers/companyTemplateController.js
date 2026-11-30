@@ -352,8 +352,24 @@ const getCompanyTemplates = async (req, res) => {
         order: [['template_category', 'ASC'], ['template_name', 'ASC']]
       });
       
-      // Process all templates (existing + newly added)
-      updatedTemplates.forEach(template => {
+      // Process all templates (existing + newly added). Retired files stay on disk
+      // but are dropped from selection and cleared if they were previously selected.
+      const visibleTemplates = [];
+      for (const template of updatedTemplates) {
+        const file = path.basename(String(template.template_path || template.template_name || ''));
+        if (!isSelectableTemplateFile(file) && /\.docx$/i.test(file)) {
+          if (template.is_selected) {
+            await CompanyTemplate.update(
+              { is_selected: false, selected_by: null, selected_at: null },
+              { where: { id: template.id } }
+            );
+          }
+          continue;
+        }
+        visibleTemplates.push(template);
+      }
+
+      visibleTemplates.forEach(template => {
         const category = template.template_category;
         if (!templatesByCategory[category]) {
           templatesByCategory[category] = [];
@@ -374,13 +390,15 @@ const getCompanyTemplates = async (req, res) => {
       });
       
       // Count selected templates
-      selectedCount = updatedTemplates.filter(t => t.is_selected).length;
+      selectedCount = visibleTemplates.filter(t => t.is_selected).length;
       
     } catch (dirError) {
       console.error('Error scanning templates directory:', dirError);
       
       // Fallback to existing templates if directory scan fails
       allTemplates.forEach(template => {
+        const file = path.basename(String(template.template_path || template.template_name || ''));
+        if (!isSelectableTemplateFile(file) && /\.docx$/i.test(file)) return;
         const category = template.template_category;
         if (!templatesByCategory[category]) {
           templatesByCategory[category] = [];
@@ -400,7 +418,9 @@ const getCompanyTemplates = async (req, res) => {
         });
       });
       
-      selectedCount = allTemplates.filter(t => t.is_selected).length;
+      selectedCount = Object.values(templatesByCategory)
+        .flat()
+        .filter(t => t.isSelected).length;
     }
 
     res.json({
@@ -1284,6 +1304,10 @@ const mapCompanyValuesToTemplate = async (companyId, templatePath) => {
       );
       templateMappings[`Relationship with Deceased ${cnSuffix}`] = templateMappings[`Relation with Deceased ${cnSuffix}`];
       templateMappings[`Relation ${cnSuffix}`] = templateMappings[`Relation with Deceased ${cnSuffix}`];
+      templateMappings[`Occupation ${cnSuffix}`] = getValueOrPlaceholder(
+        valueMap[`occupation_c${num}`] || valueMap[`Occupation ${cnSuffix}`],
+        `Occupation ${cnSuffix}`
+      );
       // CRITICAL FIX: Ensure Address C1 maps to claimant address, not bank address
       // First, try to find the correct claimant address
       const claimantAddress = valueMap[`address_c${num}`] || 
@@ -1437,6 +1461,28 @@ const mapCompanyValuesToTemplate = async (companyId, templatePath) => {
         `DEMAT AC ${cnSuffix}`
       );
     });
+
+    // DCRF character boxes: 8 cells for DP ID and 8 cells for Client ID.
+    // Split the claimant DEMAT account (16-digit BO ID, or NSDL IN + 14).
+    {
+      const dematRaw = String(
+        valueMap['DEMAT AC C1'] || valueMap['DEMAT AC'] || valueMap['demat_ac_c1'] || ''
+      ).replace(/[\s-]/g, '').toUpperCase();
+      const explicitDp = String(valueMap['DP ID'] || valueMap['dp_id'] || '').replace(/[\s-]/g, '').toUpperCase();
+      const explicitClient = String(valueMap['Client ID'] || valueMap['client_id'] || '').replace(/[\s-]/g, '').toUpperCase();
+      let dpId = explicitDp;
+      let clientId = explicitClient;
+      if (!dpId && !clientId && dematRaw && !dematRaw.startsWith('[')) {
+        dpId = dematRaw.slice(0, 8);
+        clientId = dematRaw.slice(8, 16);
+      }
+      templateMappings['DP ID'] = dpId;
+      templateMappings['Client ID'] = clientId;
+      for (let i = 1; i <= 8; i += 1) {
+        templateMappings[`DP${i}`] = dpId[i - 1] || '';
+        templateMappings[`CL${i}`] = clientId[i - 1] || '';
+      }
+    }
 
     // ISR-5: refresh bare [City]/[State]/[PIN C1] after C1 mappings (and address PIN extract)
     {
@@ -2230,6 +2276,9 @@ const generateMappingPreview = (valueMap, templatePath) => {
     'RTA Address': ['rta_address', 'registrar_address'],
     'RTA City': ['rta_city', 'registrar_city'],
     'RTA PIN': ['rta_pin', 'registrar_pin'],
+    'Occupation C1': ['Occupation C1', 'occupation_c1'],
+    'Occupation C2': ['Occupation C2', 'occupation_c2'],
+    'Occupation C3': ['Occupation C3', 'occupation_c3'],
     'Relation with Deceased C1': ['deceased_relation_c1', 'relation_with_deceased_c1', 'relation_c1'],
     'Relation with Deceased C2': ['deceased_relation_c2', 'relation_with_deceased_c2', 'relation_c2'],
     'Relation with Deceased C3': ['deceased_relation_c3', 'relation_with_deceased_c3', 'relation_c3'],

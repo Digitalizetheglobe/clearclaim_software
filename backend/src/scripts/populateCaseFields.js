@@ -101,6 +101,13 @@ const caseFieldsData = [
     display_order: 14,
   },
   {
+    field_key: "Occupation C1",
+    field_label: "Occupation C1",
+    field_type: "text",
+    field_category: "client_info",
+    display_order: 14.2,
+  },
+  {
     field_key: "Address Contact C1",
     field_label: "Address Contact C1",
     field_type: "text",
@@ -324,6 +331,13 @@ const caseFieldsData = [
     display_order: 44,
   },
   {
+    field_key: "Occupation C2",
+    field_label: "Occupation C2",
+    field_type: "text",
+    field_category: "joint_holder_1",
+    display_order: 44.2,
+  },
+  {
     field_key: "Address Contact C2",
     field_label: "Address Contact C2",
     field_type: "text",
@@ -545,6 +559,13 @@ const caseFieldsData = [
     field_type: "text",
     field_category: "joint_holder_2",
     display_order: 74,
+  },
+  {
+    field_key: "Occupation C3",
+    field_label: "Occupation C3",
+    field_type: "text",
+    field_category: "joint_holder_2",
+    display_order: 74.2,
   },
   {
     field_key: "Address Contact C3",
@@ -926,6 +947,20 @@ const caseFieldsData = [
     field_type: "text",
     field_category: "company_info",
     display_order: 124,
+  },
+  {
+    field_key: "RTA City",
+    field_label: "RTA City",
+    field_type: "text",
+    field_category: "company_info",
+    display_order: 124.2,
+  },
+  {
+    field_key: "RTA PIN",
+    field_label: "RTA PIN",
+    field_type: "text",
+    field_category: "company_info",
+    display_order: 124.4,
   },
   {
     field_key: "Company Address",

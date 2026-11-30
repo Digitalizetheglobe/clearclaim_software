@@ -428,6 +428,23 @@ const getCompanyValues = async (req, res) => {
       return res.status(404).json({ error: 'Company not found' });
     }
 
+    const requiredExcelFields = [
+      { field_key: 'Occupation C1', field_label: 'Occupation C1', field_type: 'text', field_category: 'client_info', display_order: 14.2 },
+      { field_key: 'Occupation C2', field_label: 'Occupation C2', field_type: 'text', field_category: 'joint_holder_1', display_order: 44.2 },
+      { field_key: 'Occupation C3', field_label: 'Occupation C3', field_type: 'text', field_category: 'joint_holder_2', display_order: 74.2 },
+      { field_key: 'Total Shares in Words', field_label: 'Total Shares in Words', field_type: 'text', field_category: 'company_info', display_order: 121.5 },
+      { field_key: 'RTA City', field_label: 'RTA City', field_type: 'text', field_category: 'company_info', display_order: 124.2 },
+      { field_key: 'RTA PIN', field_label: 'RTA PIN', field_type: 'text', field_category: 'company_info', display_order: 124.4 },
+      { field_key: 'DP ID', field_label: 'DP ID', field_type: 'text', field_category: 'demat_info', display_order: 90.1 },
+      { field_key: 'Client ID', field_label: 'Client ID', field_type: 'text', field_category: 'demat_info', display_order: 90.2 },
+    ];
+    for (const fieldData of requiredExcelFields) {
+      await CaseField.findOrCreate({
+        where: { field_key: fieldData.field_key },
+        defaults: fieldData
+      });
+    }
+
     // Get all case fields
     const caseFields = await CaseField.findAll({
       order: [['field_category', 'ASC'], ['display_order', 'ASC']]
@@ -655,6 +672,7 @@ const addJointHolder = async (req, res) => {
       { field_key: `Father Name ${cnSuffix}`, field_label: `Father Name ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 12 },
       { field_key: `Age ${cnSuffix}`, field_label: `Age ${cnSuffix}`, field_type: 'number', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 13 },
       { field_key: `Deceased Relation ${cnSuffix}`, field_label: `Deceased Relation ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 14 },
+      { field_key: `Occupation ${cnSuffix}`, field_label: `Occupation ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 14.2 },
       { field_key: `Address ${cnSuffix}`, field_label: `Address ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 15 },
       { field_key: `PIN ${cnSuffix}`, field_label: `PIN ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 16 },
       { field_key: `Old Address ${cnSuffix}`, field_label: `Old Address ${cnSuffix}`, field_type: 'text', field_category: `joint_holder_${jointHolderNumber}`, display_order: 1000 + (jointHolderNumber * 100) + 17 },

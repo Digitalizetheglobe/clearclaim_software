@@ -392,9 +392,8 @@ const isSignaturePlaceholderOnly = (text) => {
   return /^(x|✓|✔|☑|☐|□|■|_+|-+|\.+)$/i.test(t);
 };
 
-/** Header-only cells in ISR holder/signature tables (not real claimant data). */
-const isUnusedHolderColumnHeader = (text) =>
-  /^(?:security\s+)?holder\s*\d+(?:\s*\/\s*claimant)?$/i.test(String(text || '').trim());
+/** Header cells such as "Security Holder 2" stay visible even when that holder has no data. */
+const isUnusedHolderColumnHeader = () => false;
 
 const isEmptyHolderTableCell = (text) => {
   const t = String(text || '').trim();
@@ -571,6 +570,11 @@ const isEmptySecuritiesDataRow = (rowContent) => {
   const cellTexts = cells.map((c) => getRowText(c[2]).trim());
   const joined = cellTexts.join(' ').toLowerCase();
 
+  // DCRF handwriting boxes. Left blank on purpose so they can be filled after printing.
+  if (/^dp\s*id$/i.test(cellTexts[0]) || /^client\s*id$/i.test(cellTexts[0])) {
+    return false;
+  }
+
   const headerLike =
     /^company$/i.test(cellTexts[0]) ||
     /company\s*name/i.test(cellTexts[0]) ||
@@ -613,6 +617,9 @@ const removeEmptyTableRows = (xml) => {
     }
 
     const rowText = getRowText(rowContent);
+    if (/^dp\s*id$/i.test(rowText.trim()) || /^client\s*id$/i.test(rowText.trim())) {
+      return fullMatch;
+    }
     if (
       isEmptyOrSeparatorOnly(rowText) ||
       isNumberedEmptyHeirRow(rowContent) ||
@@ -2020,10 +2027,6 @@ const dedupeNameMismatchParagraphText = (text) => {
     (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s*&\s*/, ' & ')}${tail}`
   );
   t = t.replace(
-    /((?:Aadhaar|Aadhar) and PAN as\s+)(.+?)(\s+s\/o\s*\/\s*w\/o)/i,
-    (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s*&\s*/, ' & ')}${tail}`
-  );
-  t = t.replace(
     /(name appears as\s+)(.+?)(\s*\.)/i,
     (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s+or\s+/i, ' or ')}${tail}`
   );
@@ -2033,8 +2036,8 @@ const dedupeNameMismatchParagraphText = (text) => {
 /**
  * Name Mismatch SELF affidavits list Aadhaar/PAN/CML/Bank/Passport/Cert in
  * one clause. When several fields hold the same spelling, print that name
- * once; append any different spelling after "&" (point 3 / KYC) or "or"
- * (customary documents).
+ * once in the closing declaration. Point 1 always keeps both the Aadhaar
+ * name and the PAN name.
  */
 const dedupeNameMismatchAffidavitNames = (xml) => {
   if (
@@ -2123,12 +2126,64 @@ const postProcessDocxZip = (zip) => {
   return zip;
 };
 
+/**
+ * DCRF forms have 8 boxes after DP ID and 8 after Client ID.
+ * Writes one character into each box.
+ */
+const fillDcrfDpClientBoxes = (xml, dpId, clientId) => {
+  const dp = String(dpId || '').replace(/[\s-]/g, '').toUpperCase();
+  const client = String(clientId || '').replace(/[\s-]/g, '').toUpperCase();
+  if (!dp && !client) return xml;
+
+  const writeBoxes = (rowXml, value, placeholderPrefix) => {
+    let cellIndex = 0;
+    return rowXml.replace(/<w:tc[\s>][\s\S]*?<\/w:tc>/g, (cell) => {
+      cellIndex += 1;
+      if (cellIndex === 1) return cell;
+      const ch = value[cellIndex - 2] || '';
+      const token = `[${placeholderPrefix}${cellIndex - 1}]`;
+      if (cell.includes(token)) return cell.replace(token, ch);
+      const visible = cell.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+      if (visible) return cell;
+      return cell.replace('</w:p>', `<w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>${ch}</w:t></w:r></w:p>`);
+    });
+  };
+
+  return xml.replace(/<w:tr[\s>][\s\S]*?<\/w:tr>/g, (row) => {
+    const text = row.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const bare = text.replace(/\[(DP|CL)\d\]/g, '').replace(/\s+/g, ' ').trim();
+    if (bare === 'DP ID') return writeBoxes(row, dp, 'DP');
+    if (bare === 'Client ID') return writeBoxes(row, client, 'CL');
+    return row;
+  });
+};
+
+/** Templates the team marked as not for use. Hidden from template selection. */
+const isRetiredTemplateFile = (file) => {
+  const base = String(file || '').split(/[/\\]/).pop().toLowerCase();
+
+  if (base.includes('address mismatch')) return true;
+  if (base.includes('affidavit cum indemnity') && base.includes('trans') && base.includes('single')) {
+    return true;
+  }
+  if (base.includes('sebi') && base.includes('isr-4')) return true;
+  if (base.includes('isr-1') && base.includes('fixed')) return true;
+  if (/^isr-4[\s_.-]/.test(base)) return true;
+  if (base.includes('isr-5')) return true;
+  if (/annexure[\s_-]*[def]\b/.test(base)) return true;
+  if (/form[\s_-]*[ab]\b/.test(base)) return true;
+  if (/sh[\s_-]*13/.test(base)) return true;
+
+  return false;
+};
+
 const isSelectableTemplateFile = (file) => {
   if (!file || String(file).startsWith('~$')) return false;
   if (!/\.docx$/i.test(file)) return false;
   const lower = String(file).toLowerCase();
   if (lower.includes('backup') || lower.includes('_restored')) return false;
   if (String(file).includes('--')) return false;
+  if (isRetiredTemplateFile(file)) return false;
   return true;
 };
 
@@ -2288,6 +2343,8 @@ module.exports = {
   removeEmptyLayoutDrawings,
   postProcessDocumentXml,
   postProcessDocxZip,
+  fillDcrfDpClientBoxes,
+  isRetiredTemplateFile,
   isSelectableTemplateFile,
   toDisplayTemplateName,
   toPopulatedDownloadName,
