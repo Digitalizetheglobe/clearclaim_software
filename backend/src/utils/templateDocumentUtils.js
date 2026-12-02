@@ -718,7 +718,9 @@ const cleanParagraphsInXml = (xml) => {
       const runInner = runs[i][2];
       
       const isBoundary = /<w:(?:tab|br|cr|drawing|pict|object|lastRenderedPageBreak)/i.test(runInner) || runUsesSymbolFont(runFull);
-      
+      const runIsBold = (runXml) =>
+        /<w:b\b/.test(runXml) && !/<w:b\b[^>]*w:val="(?:0|false|off)"/i.test(runXml);
+
       if (isBoundary) {
         if (currentSegment.length > 0) {
           segments.push([...currentSegment]);
@@ -726,6 +728,11 @@ const cleanParagraphsInXml = (xml) => {
         }
         segments.push([runs[i]]);
       } else {
+        const bold = runIsBold(runFull);
+        if (currentSegment.length > 0 && runIsBold(currentSegment[currentSegment.length - 1][0]) !== bold) {
+          segments.push([...currentSegment]);
+          currentSegment = [];
+        }
         currentSegment.push(runs[i]);
       }
     }
@@ -2076,8 +2083,57 @@ const cleanupIEPFIndemnityPopulatedXml = (xml) => {
   });
 };
 
+/**
+ * Annexure 4 starts Part B (and, on the single-claimant form, Part D) on a
+ * new page. After empty share rows are removed, that leaves a large blank
+ * gap. Keep those parts in the same flow as the previous part.
+ */
+const tightenAnnexure4SectionBreaks = (xml) => {
+  if (!xml) return xml;
+  const plain = xml.replace(/<[^>]+>/g, '');
+  if (!/BOND OF INDEMNITY/i.test(plain) || !/DETAILS OF HOLDING/i.test(plain)) {
+    return xml;
+  }
+  return xml.replace(/<w:sectPr\b([^>]*)>([\s\S]*?)<\/w:sectPr>/g, (sect, attrs, inner) => {
+    if (!/<w:pgSz\b/.test(inner)) return sect;
+    let body = inner.replace(/<w:type\b[^>]*\/>/gi, '');
+    body = body.replace(/<w:type\b[^>]*>[\s\S]*?<\/w:type>/gi, '');
+    return `<w:sectPr${attrs}><w:type w:val="continuous"/>${body}</w:sectPr>`;
+  });
+};
+
+/**
+ * Affidavit-cum-Indemnity: the verification address row should not keep a tall fixed height.
+ * Bold is left as it is in the template. Run cleanup must not merge a regular
+ * word into a bold run, or the whole point becomes bold.
+ */
+const fixAffidavitIndemnityFormatting = (xml) => {
+  if (!xml) return xml;
+  const plain = xml.replace(/<[^>]+>/g, '');
+  if (!/AFFIDAVIT-?CUM-?INDEMNITY/i.test(plain) && !/Affidavit-?cum-?Indemnity/i.test(plain)) {
+    return xml;
+  }
+
+  let result = xml;
+
+  result = result.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
+    const text = table.replace(/<[^>]+>/g, ' ');
+    if (!/Address of First Holder/i.test(text)) return table;
+    let next = table.replace(/<w:trHeight\b[^>]*\/>/gi, '').replace(/<w:trHeight\b[^>]*>[\s\S]*?<\/w:trHeight>/gi, '');
+    next = next.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
+      const visible = para.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+      return visible ? para : '';
+    });
+    return next;
+  });
+
+  return result;
+};
+
 const postProcessDocumentXml = (xml) => {
   let result = xml;
+  result = tightenAnnexure4SectionBreaks(result);
+  result = fixAffidavitIndemnityFormatting(result);
   result = sanitizeTemplateXmlArtifacts(result);
   result = result.replace(/undefined|null/gi, '');
   result = normalizeOversizedBodyFonts(result);
