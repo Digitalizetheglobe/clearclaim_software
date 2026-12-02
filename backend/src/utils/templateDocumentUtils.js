@@ -2228,7 +2228,7 @@ const isRetiredTemplateFile = (file) => {
   if (base.includes('isr-5')) return true;
   if (/annexure[\s_-]*[def]\b/.test(base)) return true;
   if (/form[\s_-]*[ab]\b/.test(base)) return true;
-  if (/sh[\s_-]*13/.test(base)) return true;
+  if (/^sh13\.docx$/.test(base)) return true;
 
   return false;
 };
