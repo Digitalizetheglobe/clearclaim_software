@@ -1137,9 +1137,77 @@ const collapseDuplicateOpenBracketRuns = (xml) => {
   return result;
 };
 
+/**
+ * Word often splits a placeholder across runs (`[Address C1` + `]`).
+ * docxtemplater only replaces a tag that sits inside one w:t node.
+ */
+const coalesceSplitPlaceholders = (xml) => {
+  if (!xml || !xml.includes('[')) return xml;
+  return xml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
+    const re = /<w:t(\s[^>]*)?>([^<]*)<\/w:t>/g;
+    const parts = [];
+    let match;
+    while ((match = re.exec(para))) {
+      parts.push({ index: match.index, length: match[0].length, attrs: match[1] || '', text: match[2] });
+    }
+    if (parts.length < 2) return para;
+
+    const texts = parts.map((part) => part.text);
+    let dirty = false;
+    for (let guard = 0; guard < 40; guard += 1) {
+      const joined = texts.join('');
+      let found = false;
+      let searchFrom = 0;
+      while (searchFrom < joined.length) {
+        const open = joined.indexOf('[', searchFrom);
+        if (open < 0) break;
+        const close = joined.indexOf(']', open);
+        if (close < 0) break;
+        let acc = 0;
+        let openRun = -1;
+        let closeRun = -1;
+        for (let i = 0; i < texts.length; i += 1) {
+          const next = acc + texts[i].length;
+          if (openRun < 0 && open < next) openRun = i;
+          if (close < next) {
+            closeRun = i;
+            break;
+          }
+          acc = next;
+        }
+        if (openRun >= 0 && closeRun > openRun && close - open < 80 && !joined.slice(open, close).includes('<')) {
+          const token = joined.slice(open, close + 1);
+          let beforeAcc = 0;
+          for (let i = 0; i < openRun; i += 1) beforeAcc += texts[i].length;
+          const localOpen = open - beforeAcc;
+          let closeAcc = 0;
+          for (let i = 0; i < closeRun; i += 1) closeAcc += texts[i].length;
+          const after = texts[closeRun].slice(close - closeAcc + 1);
+          texts[openRun] = texts[openRun].slice(0, localOpen) + token;
+          for (let i = openRun + 1; i < closeRun; i += 1) texts[i] = '';
+          texts[closeRun] = after;
+          dirty = true;
+          found = true;
+          break;
+        }
+        searchFrom = close + 1;
+      }
+      if (!found) break;
+    }
+    if (!dirty) return para;
+
+    let out = para;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const part = parts[i];
+      out = `${out.slice(0, part.index)}<w:t${part.attrs}>${texts[i]}</w:t>${out.slice(part.index + part.length)}`;
+    }
+    return out;
+  });
+};
+
 const sanitizeTemplateXmlArtifacts = (xml) => {
   if (!xml) return xml;
-  let result = xml
+  let result = coalesceSplitPlaceholders(xml)
     .replace(/strokecolor="black\s*\[3040\]"/gi, 'strokecolor="black"')
     .replace(/strokecolor="([^"]*?)\s*\[3040\]"/gi, 'strokecolor="$1"');
   result = collapseDuplicateOpenBracketRuns(result);
@@ -2102,38 +2170,65 @@ const tightenAnnexure4SectionBreaks = (xml) => {
   });
 };
 
+const sh13Cell = (text, width, extraPr = '') => {
+  const body = String(text || '')
+    .split('\n')
+    .map((line) => `<w:p><w:pPr><w:spacing w:before="40" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXmlText(line)}</w:t></w:r></w:p>`)
+    .join('');
+  return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${extraPr}<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="4" w:space="0" w:color="000000"/></w:tcBorders><w:vAlign w:val="center"/></w:tcPr>${body}</w:tc>`;
+};
+
 /**
- * Affidavit-cum-Indemnity: the verification address row should not keep a tall fixed height.
- * Bold is left as it is in the template. Run cleanup must not merge a regular
- * word into a bold run, or the whole point becomes bold.
+ * SH-13 witness block uses a vertical merge plus a spacer row. After download
+ * Word drops the Date cell onto its own row under the table. Rebuild it as
+ * three rows: name, address, and pin with Date beside the pin.
  */
-const fixAffidavitIndemnityFormatting = (xml) => {
-  if (!xml) return xml;
-  const plain = xml.replace(/<[^>]+>/g, '');
-  if (!/AFFIDAVIT-?CUM-?INDEMNITY/i.test(plain) && !/Affidavit-?cum-?Indemnity/i.test(plain)) {
-    return xml;
-  }
-
-  let result = xml;
-
-  result = result.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
-    const text = table.replace(/<[^>]+>/g, ' ');
-    if (!/Address of First Holder/i.test(text)) return table;
-    let next = table.replace(/<w:trHeight\b[^>]*\/>/gi, '').replace(/<w:trHeight\b[^>]*>[\s\S]*?<\/w:trHeight>/gi, '');
-    next = next.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
-      const visible = para.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
-      return visible ? para : '';
-    });
-    return next;
+/**
+ * The SH-13 instruction list is a floating table pinned to a fixed page position.
+ * After populate it sits on top of the "Form SH-13 - INSTRUCTIONS" heading.
+ * Drop the float so the list continues under that heading.
+ */
+const unfloatSh13Instructions = (xml) => {
+  if (!xml || !/INSTRUCTIONS/i.test(xml)) return xml;
+  return xml.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
+    const plain = table.replace(/<[^>]+>/g, ' ');
+    if (!/Nomination can be made only by individuals/i.test(plain)) return table;
+    return table.replace(/<w:tblpPr\b[^>]*\/>/g, '');
   });
+};
 
-  return result;
+const fixSh13WitnessTable = (xml) => {
+  if (!xml || !/Name of Witness/i.test(xml)) return xml;
+  return xml.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
+    const plain = table.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    if (!/Name of Witness/i.test(plain) || !/Address of Witness/i.test(plain) || !/\bDate\b/.test(plain)) {
+      return table;
+    }
+    const tags = [...plain.matchAll(/\[[^\]\n]{1,80}\]/g)].map((m) => m[0]);
+    const name = tags.find((t) => /witness name/i.test(t)) || '[Nominee Witness Name]';
+    const address = tags.find((t) => /witness address/i.test(t)) || '[Nominee Witness Address]';
+    const pin = tags.find((t) => /witness pin/i.test(t)) || '[Nominee Witness PIN]';
+    const rows = [
+      `<w:tr>${sh13Cell('Name of Witness', 2400)}${sh13Cell(name, 4600)}${sh13Cell('Signature', 3200, '<w:vMerge w:val="restart"/>')}</w:tr>`,
+      `<w:tr>${sh13Cell('Address of Witness', 2400)}${sh13Cell(address, 4600)}${sh13Cell('', 3200, '<w:vMerge/>')}</w:tr>`,
+      `<w:tr>${sh13Cell('', 2400)}${sh13Cell(`Pin: ${pin}`, 4600)}${sh13Cell('Date', 3200)}</w:tr>`,
+    ].join('');
+    const grid = '<w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="4600"/><w:gridCol w:w="3200"/></w:tblGrid>';
+    if (/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/.test(table)) {
+      return table
+        .replace(/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/, grid)
+        .replace(/<w:tr\b[\s\S]*?<\/w:tr>/g, '')
+        .replace('</w:tbl>', `${rows}</w:tbl>`);
+    }
+    return table.replace('</w:tbl>', `${grid}${rows}</w:tbl>`);
+  });
 };
 
 const postProcessDocumentXml = (xml) => {
   let result = xml;
+  result = fixSh13WitnessTable(result);
+  result = unfloatSh13Instructions(result);
   result = tightenAnnexure4SectionBreaks(result);
-  result = fixAffidavitIndemnityFormatting(result);
   result = sanitizeTemplateXmlArtifacts(result);
   result = result.replace(/undefined|null/gi, '');
   result = normalizeOversizedBodyFonts(result);
@@ -2226,7 +2321,7 @@ const isRetiredTemplateFile = (file) => {
   if (base.includes('isr-1') && base.includes('fixed')) return true;
   if (/^isr-4[\s_.-]/.test(base)) return true;
   if (base.includes('isr-5')) return true;
-  if (/annexure[\s_-]*[def]\b/.test(base)) return true;
+  if (/annexure[\s_-]*[def](?:[\s_.-]|$)/.test(base)) return true;
   if (/form[\s_-]*[ab]\b/.test(base)) return true;
   if (/^sh13\.docx$/.test(base)) return true;
 
