@@ -81,15 +81,19 @@ const requiredTags = [
   'Father Name C1',
 ];
 
+const countBoxedCells = (xml) =>
+  (xml.match(/<w:tcBorders><w:top w:val="single"/g) || []).length;
+
 const single = renderTemplate('IndemnityBond_IEPF_Single Claimant.docx', baseData);
 requiredTags.forEach((tag) => {
   assert(single.tags.includes(tag), `single missing tag ${tag}: ${single.tags.join(', ')}`);
   assert(!single.text.includes(`[${tag}]`), `single leftover [${tag}]`);
 });
+assert(countBoxedCells(single.xml) === 4, `single should have 4 boxed cells, got ${countBoxedCells(single.xml)}`);
 assert(single.text.includes('12500'), 'single dividend amount');
 assert(single.text.includes('150'), 'single share count');
 assert(single.text.includes('2015-2016'), 'single financial year');
-assert(/CIN\/\s*BCIN\s*\)\s*ACME LIMITED/i.test(single.text), `company after BCIN: ${single.text}`);
+assert(/from\s+ACME LIMITED\s+\(Name of company or Bank on the basis of CIN\/\s*BCIN\s*\)/i.test(single.text), `company in box after from: ${single.text}`);
 assert(!/2015-2016\s+ACME LIMITED\s+from/i.test(single.text), 'company should not sit on the FY line');
 assert(/Authority,\s*I\s*Ram Kumar/i.test(single.text), `claimant after I: ${single.text}`);
 assert(!/Ram Kumar\s+out of/i.test(single.text), 'claimant should not sit before out of');
@@ -100,19 +104,18 @@ assert(
   /Rs\s*12500[\s\S]{0,120}shares\s*150[\s\S]{0,80}being the amount/i.test(single.text),
   `Rs/shares/being stay together: ${single.text}`
 );
-const paraPlain = (paraXml) =>
-  [...paraXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)]
-    .map((x) => x[1])
-    .join(' ')
-    .replace(/\s+/g, ' ');
-const bodyParas = [...single.xml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)].filter((m) =>
-  /In\s+consideration\s+of\s+the\s+payment/i.test(paraPlain(m[0]))
-);
-assert(bodyParas.length === 1, `bond body should be one paragraph, got ${bodyParas.length}`);
-assert(
-  /lawfully discharge/i.test(paraPlain(bodyParas[0][0])),
-  'merged body includes the closing indemnity sentence'
-);
+assert(/lawfully discharge/i.test(single.text), 'body includes the closing indemnity sentence');
+
+const singleEmpty = renderTemplate('IndemnityBond_IEPF_Single Claimant.docx', {});
+assert(countBoxedCells(singleEmpty.xml) === 4, `empty single should still keep all 4 boxes, got ${countBoxedCells(singleEmpty.xml)}`);
+
+const singleBackup = renderTemplate('IndemnityBond_IEPF_Single Claimant_backup.docx', baseData);
+assert(countBoxedCells(singleBackup.xml) === 4, `backup should have 4 boxed cells, got ${countBoxedCells(singleBackup.xml)}`);
+assert(/from\s+ACME LIMITED/i.test(singleBackup.text), 'backup company mapped');
+
+const baseIepf = renderTemplate('IndemnityBond_IEPF.docx', baseData);
+assert(countBoxedCells(baseIepf.xml) === 4, `base IEPF should have 4 boxed cells, got ${countBoxedCells(baseIepf.xml)}`);
+assert(/from\s+ACME LIMITED/i.test(baseIepf.text), 'base IEPF company mapped');
 
 const multiData = {
   ...baseData,
@@ -122,11 +125,12 @@ const multiData = {
   'Father Name C3': 'Hari Rao',
 };
 const multi = renderTemplate('IndemnityBond_IEPF_Multiple Claimant.docx', multiData);
+assert(countBoxedCells(multi.xml) === 4, `multiple should have 4 boxed cells, got ${countBoxedCells(multi.xml)}`);
 ['Name as per PAN C2', 'Name as per PAN C3', 'Father Name C2', 'Father Name C3'].forEach((tag) => {
   assert(multi.tags.includes(tag), `multiple missing tag ${tag}`);
   assert(!multi.text.includes(`[${tag}]`), `multiple leftover [${tag}]`);
 });
-assert(/CIN\/\s*BCIN\s*\)\s*ACME LIMITED/i.test(multi.text), 'multiple company after BCIN');
+assert(/from\s+ACME LIMITED\s+\(Name of company or Bank on the basis of CIN\/\s*BCIN\s*\)/i.test(multi.text), 'multiple company in box after from');
 assert(
   /I\s*Ram Kumar\s*&\s*Sita Devi\s*&\s*Lakshman Rao/i.test(multi.text),
   `multiple claimants after I: ${multi.text}`
@@ -139,6 +143,7 @@ assert(
 );
 
 const multiC1 = renderTemplate('IndemnityBond_IEPF_Multiple Claimant.docx', baseData);
+assert(countBoxedCells(multiC1.xml) === 4, `C1-only multiple should have 4 boxed cells, got ${countBoxedCells(multiC1.xml)}`);
 assert(/I\s*Ram Kumar/i.test(multiC1.text), 'C1-only claimant after I');
 assert(!/Sita Devi|Lakshman Rao/i.test(multiC1.text), 'empty C2/C3 names omitted');
 assert(/son\s*\/\s*daughter of\s*Suresh Kumar/i.test(multiC1.text), 'C1-only father kept');

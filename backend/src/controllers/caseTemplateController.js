@@ -512,15 +512,9 @@ const mapCaseValuesToTemplate = async (caseId, templatePath) => {
       valueMap['Year of Purchase1'] = yopVal;
     }
 
-    if (!valueMap['Nominee Witness Name'] && valueMap['nominee_witness_name']) {
-      valueMap['Nominee Witness Name'] = valueMap['nominee_witness_name'];
-    }
-    if (!valueMap['Nominee Witness Address'] && valueMap['nominee_witness_address']) {
-      valueMap['Nominee Witness Address'] = valueMap['nominee_witness_address'];
-    }
-    if (!valueMap['Nominee Witness PIN'] && valueMap['nominee_witness_pin']) {
-      valueMap['Nominee Witness PIN'] = valueMap['nominee_witness_pin'];
-    }
+    valueMap['Nominee Witness Name'] = valueMap['Nominee Witness Name'] || valueMap['nominee_witness_name'] || '';
+    valueMap['Nominee Witness Address'] = valueMap['Nominee Witness Address'] || valueMap['nominee_witness_address'] || '';
+    valueMap['Nominee Witness PIN'] = valueMap['Nominee Witness PIN'] || valueMap['nominee_witness_pin'] || '';
 
     valueMap['For issuance of Duplicate Securities'] = '[For issuance of Duplicate Securities]';
     valueMap['For Issuance of Duplicate Securities'] = '[For Issuance of Duplicate Securities]';

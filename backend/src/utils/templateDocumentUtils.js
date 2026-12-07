@@ -870,7 +870,7 @@ const cleanParagraphsInXml = (xml) => {
  */
 const removeTrailingEmptyTableColumns = (xml) => {
   return xml.replace(/<w:tbl>([\s\S]*?)<\/w:tbl>/g, (tableMatch, tableContent) => {
-    if (/<w:gridSpan w:val="[2-9]\d*"/i.test(tableContent)) {
+    if (/<w:gridSpan w:val="[2-9]\d*"/i.test(tableContent) || /iepf-box/i.test(tableContent)) {
       return tableMatch;
     }
     const rowMatches = [...tableContent.matchAll(/(<w:tr(?:\s[^>]*)?>)([\s\S]*?)(<\/w:tr>)/g)];
@@ -1384,8 +1384,88 @@ const iepfParagraphRuns = (paraXml) => {
  * (address on page 1, "Rs" on page 2, share count on page 3, rest on page 4).
  * Merge the legal body into one paragraph and drop spacer empties.
  */
+const iepfBoxCell = (text, width, boxed = false, bold = false) => {
+  const borders = boxed
+    ? '<w:tcBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="6" w:space="0" w:color="000000"/></w:tcBorders>'
+    : '<w:tcBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tcBorders>';
+  const boldTag = bold ? '<w:b/><w:bCs/>' : '';
+  const runPr = `<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${boldTag}<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>`;
+  return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${borders}<w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="20" w:after="20"/></w:pPr><w:r>${runPr}<w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`;
+};
+
+const iepfBoxRowTable = (cells) => {
+  const totalWidth = cells.reduce((sum, c) => sum + c.width, 0);
+  const gridCols = cells.map((c) => `<w:gridCol w:w="${c.width}"/>`).join('');
+  const tcXml = cells.map((c) => iepfBoxCell(c.text, c.width, c.boxed, c.bold)).join('');
+  return (
+    `<w:tbl>` +
+    `<w:tblPr>` +
+    `<w:tblCaption w:val="iepf-box"/>` +
+    `<w:tblW w:w="${totalWidth}" w:type="dxa"/>` +
+    `<w:tblLayout w:type="fixed"/>` +
+    `<w:tblBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tblBorders>` +
+    `<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar>` +
+    `</w:tblPr>` +
+    `<w:tblGrid>${gridCols}</w:tblGrid>` +
+    `<w:tr><w:trPr><w:trHeight w:val="360" w:hRule="atLeast"/></w:trPr>${tcXml}</w:tr>` +
+    `</w:tbl>`
+  );
+};
+
+const iepfBodyPara = (text, spaceBefore = 120, spaceAfter = 120) =>
+  `<w:p><w:pPr><w:spacing w:before="${spaceBefore}" w:after="${spaceAfter}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+
+const buildIEPFIndemnityBodyXml = (isMultiple) => {
+  const row1 = iepfBoxRowTable([
+    { text: 'In consideration of the payment of Rs', width: 3200, boxed: false },
+    { text: '[Total Dividend Amount]', width: 1900, boxed: true },
+    { text: 'and No. of shares', width: 1700, boxed: false },
+    { text: '[Total Shares]', width: 1900, boxed: true },
+    { text: 'being the amount', width: 2100, boxed: false },
+  ]);
+
+  const para2 = iepfBodyPara(
+    'and shares due to me as Dividend on Equity due for refund accrued on /Dividend credited to IEPF under Companies Act, 1956 or Companies Act, 2013/ Dividend credited to General Revenue Account under Companies Act, 1956 for the Financial Year [Financial Dividend Year]',
+    120,
+    120
+  );
+
+  const row3 = iepfBoxRowTable([
+    { text: 'from', width: 650, boxed: false },
+    { text: '[Company Name]', width: 5150, boxed: true },
+    { text: '(Name of company or Bank on the basis of CIN/BCIN)', width: 5000, boxed: false },
+  ]);
+
+  const claimantTag = isMultiple
+    ? '[Name as per PAN C1] &amp; [Name as per PAN C2] &amp; [Name as per PAN C3]'
+    : '[Name as per PAN C1]';
+
+  const row4 = iepfBoxRowTable([
+    { text: 'out of the Investor Education and Protection Fund by the Authority, I', width: 5800, boxed: false },
+    { text: claimantTag, width: 5000, boxed: true },
+  ]);
+
+  const fatherClause = isMultiple
+    ? 'son / daughter of [Father Name C1] &amp; son / daughter of [Father Name C2] &amp; son / daughter of [Father Name C3] respectively'
+    : 'son of [Father Name C1]';
+
+  const para5 = iepfBodyPara(
+    `${fatherClause} do hereby agree and undertake to indemnify the Investor Education and Protection Fund Authority to the extent of any claim not exceeding the amount herein before mentioned which may be preferred against the Investor Education and Protection Fund Authority, and which it has to lawfully discharge.`,
+    120,
+    160
+  );
+
+  const spacer = '<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr></w:p>';
+  return `${row1}${para2}${row3}${spacer}${row4}${para5}`;
+};
+
 const flattenIEPFIndemnityFlow = (xml) => {
   if (!xml) return xml;
+  if (/iepf-box/i.test(xml)) {
+    return xml
+      .replace(/<w:r\b[^>]*>\s*<w:br\b[^>]*w:type="column"[^>]*\/?>\s*<\/w:r>/gi, '')
+      .replace(/<w:br\b[^>]*w:type="column"[^>]*\/?>/gi, '');
+  }
   const visible = [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)]
     .map((m) => m[1])
     .join(' ')
@@ -1470,6 +1550,7 @@ const flattenIEPFIndemnityFlow = (xml) => {
  */
 const fixIEPFIndemnityBondLayout = (xml) => {
   if (!xml) return xml;
+  if (/iepf-box/i.test(xml)) return xml;
   const isIEPFBond =
     /Investor Education and Protection Fund Authority/i.test(xml) &&
     (/Indemnity Bond/i.test(xml) || /\[Total Dividend Amount\]/i.test(xml) || /\[Total Shares\]/i.test(xml));
@@ -1605,8 +1686,31 @@ const fixIEPFIndemnityBondLayout = (xml) => {
 
   result = result.replace(/<w:drawing>\s*<\/w:drawing>/g, '');
   result = result.replace(/<w:r\b[^>]*>\s*<\/w:r>/g, '');
+  result = result.replace(/<w:r\b[^>]*>\s*<w:br\b[^>]*w:type="column"[^>]*\/?>\s*<\/w:r>/gi, '');
+  result = result.replace(/<w:br\b[^>]*w:type="column"[^>]*\/?>/gi, '');
 
-  result = flattenIEPFIndemnityFlow(result);
+  // Replace the fragmented multi-column body with inline bordered box tables
+  // so all 4 input boxes stay visible in both Microsoft Word and docx-preview.
+  const paras = [];
+  const pRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  let pm;
+  while ((pm = pRe.exec(result))) {
+    paras.push({
+      start: pm.index,
+      end: pm.index + pm[0].length,
+      text: iepfParaPlain(pm[0]).replace(/\s+/g, ' ').trim(),
+    });
+  }
+  const firstBody = paras.findIndex((p) => /In\s+consideration\s+of\s+the\s+payment/i.test(p.text));
+  const firstSig = paras.findIndex((p) => /^Signature$/i.test(p.text));
+  if (firstBody >= 0 && firstSig > firstBody) {
+    result =
+      result.slice(0, paras[firstBody].start) +
+      buildIEPFIndemnityBodyXml(isMultiple) +
+      result.slice(paras[firstSig].start);
+  } else {
+    result = flattenIEPFIndemnityFlow(result);
+  }
   result = normalizeIEPFIndemnitySpacing(result);
 
   return result;
@@ -1998,7 +2102,7 @@ const sanitizeTemplateZip = (zip, options = {}) => {
     const file = zip.files[filePath];
     if (!file) return;
     const content = file.asText();
-    const cleaned = sanitizeTemplateXmlArtifacts(content);
+    const cleaned = fixSh13WitnessTable(sanitizeTemplateXmlArtifacts(content));
     if (cleaned !== content) {
       zip.file(filePath, cleaned);
     }
@@ -2226,7 +2330,6 @@ const fixSh13WitnessTable = (xml) => {
 
 const postProcessDocumentXml = (xml) => {
   let result = xml;
-  result = fixSh13WitnessTable(result);
   result = unfloatSh13Instructions(result);
   result = tightenAnnexure4SectionBreaks(result);
   result = sanitizeTemplateXmlArtifacts(result);

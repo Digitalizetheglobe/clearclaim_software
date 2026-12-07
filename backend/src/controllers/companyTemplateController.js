@@ -2479,6 +2479,7 @@ const downloadPopulatedTemplate = async (req, res) => {
             p === 'place' ||
             p.includes('duplicate securities') ||
             (p.length < 48 &&
+              !/\bwitness\s+(name|address|pin)\b/.test(p) &&
               /\b(signature|sign|stamp|photo|thumb|impression|witness)\b/.test(p));
           if (isStatic) {
             return '[' + part.value + ']'; // Preserve the original tag exactly
@@ -2717,6 +2718,7 @@ const downloadPopulatedTemplate = async (req, res) => {
           p === 'date' ||
           p === 'place' ||
           (p.length < 48 &&
+            !/\bwitness\s+(name|address|pin)\b/.test(p) &&
             /\b(signature|sign|stamp|photo|thumb|impression|witness)\b/.test(p));
         if (isStatic) {
           return; // Skip static fields so docxtemplater's nullGetter preserves them
