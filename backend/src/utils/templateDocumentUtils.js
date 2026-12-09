@@ -2417,7 +2417,7 @@ const isRetiredTemplateFile = (file) => {
   const base = String(file || '').split(/[/\\]/).pop().toLowerCase();
 
   if (base.includes('address mismatch')) return true;
-  if (base.includes('affidavit cum indemnity') && base.includes('trans') && base.includes('single')) {
+  if (base === 'affidavit cum indemnity bond trans single claimant.docx') {
     return true;
   }
   if (base.includes('sebi') && base.includes('isr-4')) return true;

@@ -455,21 +455,26 @@ const getCompanyValues = async (req, res) => {
       where: { company_id: companyId }
     });
 
-    // Create a map of field values and reviewer comments
+    // Create a map of field values, reviewer comments, and owner replies
     const valuesMap = {};
     const commentsMap = {};
+    const repliesMap = {};
     companyValues.forEach(value => {
       valuesMap[value.field_key] = value.field_value;
       if (value.reviewer_comment) {
         commentsMap[value.field_key] = value.reviewer_comment;
       }
+      if (value.owner_reply) {
+        repliesMap[value.field_key] = value.owner_reply;
+      }
     });
 
-    // Combine fields with their values and comments
+    // Combine fields with their values, comments, and replies
     const fieldsWithValues = caseFields.map(field => ({
       ...field.toJSON(),
       field_value: valuesMap[field.field_key] || '',
-      reviewer_comment: commentsMap[field.field_key] || null
+      reviewer_comment: commentsMap[field.field_key] || null,
+      owner_reply: repliesMap[field.field_key] || null
     }));
 
     res.json({ fields: fieldsWithValues });
@@ -800,6 +805,9 @@ const updateReviewerComment = async (req, res) => {
 
     if (!created) {
       companyValue.reviewer_comment = reviewer_comment || null;
+      if (!companyValue.reviewer_comment) {
+        companyValue.owner_reply = null;
+      }
       companyValue.last_updated_by = reviewerIdInt;
       await companyValue.save();
     }
@@ -812,6 +820,66 @@ const updateReviewerComment = async (req, res) => {
     console.error('Error updating reviewer comment:', error);
     res.status(500).json({ 
       error: 'Failed to update reviewer comment',
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
+  }
+};
+
+// Update case owner reply to a reviewer comment for a specific field
+const updateOwnerCommentReply = async (req, res) => {
+  try {
+    const { companyId } = req.params;
+    const { field_key, owner_reply } = req.body;
+    const userId = parseInt(req.user.id, 10);
+
+    if (!field_key) {
+      return res.status(400).json({ error: 'field_key is required' });
+    }
+
+    const companyIdInt = parseInt(companyId, 10);
+    if (isNaN(companyIdInt)) {
+      return res.status(400).json({ error: 'Invalid company ID' });
+    }
+
+    const company = await Company.findByPk(companyIdInt);
+    if (!company) {
+      return res.status(404).json({ error: 'Company not found' });
+    }
+
+    if (
+      isExcelDataReviewStatus(company.status) &&
+      !canEditCompanyInReview(req.user, company)
+    ) {
+      return res.status(403).json({
+        error: 'Company is locked while under Excel/data review. Wait for the reviewer to send it back before replying.'
+      });
+    }
+
+    const trimmedReply = typeof owner_reply === 'string' ? owner_reply.trim() : '';
+
+    const companyValue = await CompanyValue.findOne({
+      where: {
+        company_id: companyIdInt,
+        field_key
+      }
+    });
+
+    if (!companyValue || !companyValue.reviewer_comment) {
+      return res.status(404).json({ error: 'No reviewer comment found for this field' });
+    }
+
+    companyValue.owner_reply = trimmedReply || null;
+    companyValue.last_updated_by = userId;
+    await companyValue.save();
+
+    res.json({
+      message: 'Reply saved successfully',
+      companyValue: companyValue.toJSON()
+    });
+  } catch (error) {
+    console.error('Error updating owner comment reply:', error);
+    res.status(500).json({
+      error: 'Failed to save reply',
       details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
@@ -2127,6 +2195,7 @@ module.exports = {
   addJointHolder,
   removeJointHolder,
   updateReviewerComment,
+  updateOwnerCommentReply,
   approveCompanyReview,
   rejectCompanyReview,
   duplicateCompany,
