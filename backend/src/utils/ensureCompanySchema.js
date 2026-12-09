@@ -18,6 +18,10 @@ async function ensureCompanySchema(sequelize) {
       END IF;
     END $$;
   `);
+  await sequelize.query(`
+    ALTER TABLE company_values
+    ADD COLUMN IF NOT EXISTS owner_reply TEXT NULL;
+  `);
 }
 
 module.exports = { ensureCompanySchema };

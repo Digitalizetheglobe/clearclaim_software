@@ -392,9 +392,8 @@ const isSignaturePlaceholderOnly = (text) => {
   return /^(x|✓|✔|☑|☐|□|■|_+|-+|\.+)$/i.test(t);
 };
 
-/** Header-only cells in ISR holder/signature tables (not real claimant data). */
-const isUnusedHolderColumnHeader = (text) =>
-  /^(?:security\s+)?holder\s*\d+(?:\s*\/\s*claimant)?$/i.test(String(text || '').trim());
+/** Header cells such as "Security Holder 2" stay visible even when that holder has no data. */
+const isUnusedHolderColumnHeader = () => false;
 
 const isEmptyHolderTableCell = (text) => {
   const t = String(text || '').trim();
@@ -571,6 +570,11 @@ const isEmptySecuritiesDataRow = (rowContent) => {
   const cellTexts = cells.map((c) => getRowText(c[2]).trim());
   const joined = cellTexts.join(' ').toLowerCase();
 
+  // DCRF handwriting boxes. Left blank on purpose so they can be filled after printing.
+  if (/^dp\s*id$/i.test(cellTexts[0]) || /^client\s*id$/i.test(cellTexts[0])) {
+    return false;
+  }
+
   const headerLike =
     /^company$/i.test(cellTexts[0]) ||
     /company\s*name/i.test(cellTexts[0]) ||
@@ -613,6 +617,9 @@ const removeEmptyTableRows = (xml) => {
     }
 
     const rowText = getRowText(rowContent);
+    if (/^dp\s*id$/i.test(rowText.trim()) || /^client\s*id$/i.test(rowText.trim())) {
+      return fullMatch;
+    }
     if (
       isEmptyOrSeparatorOnly(rowText) ||
       isNumberedEmptyHeirRow(rowContent) ||
@@ -711,7 +718,9 @@ const cleanParagraphsInXml = (xml) => {
       const runInner = runs[i][2];
       
       const isBoundary = /<w:(?:tab|br|cr|drawing|pict|object|lastRenderedPageBreak)/i.test(runInner) || runUsesSymbolFont(runFull);
-      
+      const runIsBold = (runXml) =>
+        /<w:b\b/.test(runXml) && !/<w:b\b[^>]*w:val="(?:0|false|off)"/i.test(runXml);
+
       if (isBoundary) {
         if (currentSegment.length > 0) {
           segments.push([...currentSegment]);
@@ -719,6 +728,11 @@ const cleanParagraphsInXml = (xml) => {
         }
         segments.push([runs[i]]);
       } else {
+        const bold = runIsBold(runFull);
+        if (currentSegment.length > 0 && runIsBold(currentSegment[currentSegment.length - 1][0]) !== bold) {
+          segments.push([...currentSegment]);
+          currentSegment = [];
+        }
         currentSegment.push(runs[i]);
       }
     }
@@ -856,7 +870,7 @@ const cleanParagraphsInXml = (xml) => {
  */
 const removeTrailingEmptyTableColumns = (xml) => {
   return xml.replace(/<w:tbl>([\s\S]*?)<\/w:tbl>/g, (tableMatch, tableContent) => {
-    if (/<w:gridSpan w:val="[2-9]\d*"/i.test(tableContent)) {
+    if (/<w:gridSpan w:val="[2-9]\d*"/i.test(tableContent) || /iepf-box/i.test(tableContent)) {
       return tableMatch;
     }
     const rowMatches = [...tableContent.matchAll(/(<w:tr(?:\s[^>]*)?>)([\s\S]*?)(<\/w:tr>)/g)];
@@ -1123,9 +1137,77 @@ const collapseDuplicateOpenBracketRuns = (xml) => {
   return result;
 };
 
+/**
+ * Word often splits a placeholder across runs (`[Address C1` + `]`).
+ * docxtemplater only replaces a tag that sits inside one w:t node.
+ */
+const coalesceSplitPlaceholders = (xml) => {
+  if (!xml || !xml.includes('[')) return xml;
+  return xml.replace(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g, (para) => {
+    const re = /<w:t(\s[^>]*)?>([^<]*)<\/w:t>/g;
+    const parts = [];
+    let match;
+    while ((match = re.exec(para))) {
+      parts.push({ index: match.index, length: match[0].length, attrs: match[1] || '', text: match[2] });
+    }
+    if (parts.length < 2) return para;
+
+    const texts = parts.map((part) => part.text);
+    let dirty = false;
+    for (let guard = 0; guard < 40; guard += 1) {
+      const joined = texts.join('');
+      let found = false;
+      let searchFrom = 0;
+      while (searchFrom < joined.length) {
+        const open = joined.indexOf('[', searchFrom);
+        if (open < 0) break;
+        const close = joined.indexOf(']', open);
+        if (close < 0) break;
+        let acc = 0;
+        let openRun = -1;
+        let closeRun = -1;
+        for (let i = 0; i < texts.length; i += 1) {
+          const next = acc + texts[i].length;
+          if (openRun < 0 && open < next) openRun = i;
+          if (close < next) {
+            closeRun = i;
+            break;
+          }
+          acc = next;
+        }
+        if (openRun >= 0 && closeRun > openRun && close - open < 80 && !joined.slice(open, close).includes('<')) {
+          const token = joined.slice(open, close + 1);
+          let beforeAcc = 0;
+          for (let i = 0; i < openRun; i += 1) beforeAcc += texts[i].length;
+          const localOpen = open - beforeAcc;
+          let closeAcc = 0;
+          for (let i = 0; i < closeRun; i += 1) closeAcc += texts[i].length;
+          const after = texts[closeRun].slice(close - closeAcc + 1);
+          texts[openRun] = texts[openRun].slice(0, localOpen) + token;
+          for (let i = openRun + 1; i < closeRun; i += 1) texts[i] = '';
+          texts[closeRun] = after;
+          dirty = true;
+          found = true;
+          break;
+        }
+        searchFrom = close + 1;
+      }
+      if (!found) break;
+    }
+    if (!dirty) return para;
+
+    let out = para;
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const part = parts[i];
+      out = `${out.slice(0, part.index)}<w:t${part.attrs}>${texts[i]}</w:t>${out.slice(part.index + part.length)}`;
+    }
+    return out;
+  });
+};
+
 const sanitizeTemplateXmlArtifacts = (xml) => {
   if (!xml) return xml;
-  let result = xml
+  let result = coalesceSplitPlaceholders(xml)
     .replace(/strokecolor="black\s*\[3040\]"/gi, 'strokecolor="black"')
     .replace(/strokecolor="([^"]*?)\s*\[3040\]"/gi, 'strokecolor="$1"');
   result = collapseDuplicateOpenBracketRuns(result);
@@ -1302,8 +1384,88 @@ const iepfParagraphRuns = (paraXml) => {
  * (address on page 1, "Rs" on page 2, share count on page 3, rest on page 4).
  * Merge the legal body into one paragraph and drop spacer empties.
  */
+const iepfBoxCell = (text, width, boxed = false, bold = false) => {
+  const borders = boxed
+    ? '<w:tcBorders><w:top w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="6" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="6" w:space="0" w:color="000000"/></w:tcBorders>'
+    : '<w:tcBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tcBorders>';
+  const boldTag = bold ? '<w:b/><w:bCs/>' : '';
+  const runPr = `<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>${boldTag}<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>`;
+  return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${borders}<w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr><w:spacing w:before="20" w:after="20"/></w:pPr><w:r>${runPr}<w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>`;
+};
+
+const iepfBoxRowTable = (cells) => {
+  const totalWidth = cells.reduce((sum, c) => sum + c.width, 0);
+  const gridCols = cells.map((c) => `<w:gridCol w:w="${c.width}"/>`).join('');
+  const tcXml = cells.map((c) => iepfBoxCell(c.text, c.width, c.boxed, c.bold)).join('');
+  return (
+    `<w:tbl>` +
+    `<w:tblPr>` +
+    `<w:tblCaption w:val="iepf-box"/>` +
+    `<w:tblW w:w="${totalWidth}" w:type="dxa"/>` +
+    `<w:tblLayout w:type="fixed"/>` +
+    `<w:tblBorders><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/><w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:tblBorders>` +
+    `<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar>` +
+    `</w:tblPr>` +
+    `<w:tblGrid>${gridCols}</w:tblGrid>` +
+    `<w:tr><w:trPr><w:trHeight w:val="360" w:hRule="atLeast"/></w:trPr>${tcXml}</w:tr>` +
+    `</w:tbl>`
+  );
+};
+
+const iepfBodyPara = (text, spaceBefore = 120, spaceAfter = 120) =>
+  `<w:p><w:pPr><w:spacing w:before="${spaceBefore}" w:after="${spaceAfter}" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+
+const buildIEPFIndemnityBodyXml = (isMultiple) => {
+  const row1 = iepfBoxRowTable([
+    { text: 'In consideration of the payment of Rs', width: 3200, boxed: false },
+    { text: '[Total Dividend Amount]', width: 1900, boxed: true },
+    { text: 'and No. of shares', width: 1700, boxed: false },
+    { text: '[Total Shares]', width: 1900, boxed: true },
+    { text: 'being the amount', width: 2100, boxed: false },
+  ]);
+
+  const para2 = iepfBodyPara(
+    'and shares due to me as Dividend on Equity due for refund accrued on /Dividend credited to IEPF under Companies Act, 1956 or Companies Act, 2013/ Dividend credited to General Revenue Account under Companies Act, 1956 for the Financial Year [Financial Dividend Year]',
+    120,
+    120
+  );
+
+  const row3 = iepfBoxRowTable([
+    { text: 'from', width: 650, boxed: false },
+    { text: '[Company Name]', width: 5150, boxed: true },
+    { text: '(Name of company or Bank on the basis of CIN/BCIN)', width: 5000, boxed: false },
+  ]);
+
+  const claimantTag = isMultiple
+    ? '[Name as per PAN C1] &amp; [Name as per PAN C2] &amp; [Name as per PAN C3]'
+    : '[Name as per PAN C1]';
+
+  const row4 = iepfBoxRowTable([
+    { text: 'out of the Investor Education and Protection Fund by the Authority, I', width: 5800, boxed: false },
+    { text: claimantTag, width: 5000, boxed: true },
+  ]);
+
+  const fatherClause = isMultiple
+    ? 'son / daughter of [Father Name C1] &amp; son / daughter of [Father Name C2] &amp; son / daughter of [Father Name C3] respectively'
+    : 'son of [Father Name C1]';
+
+  const para5 = iepfBodyPara(
+    `${fatherClause} do hereby agree and undertake to indemnify the Investor Education and Protection Fund Authority to the extent of any claim not exceeding the amount herein before mentioned which may be preferred against the Investor Education and Protection Fund Authority, and which it has to lawfully discharge.`,
+    120,
+    160
+  );
+
+  const spacer = '<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr></w:p>';
+  return `${row1}${para2}${row3}${spacer}${row4}${para5}`;
+};
+
 const flattenIEPFIndemnityFlow = (xml) => {
   if (!xml) return xml;
+  if (/iepf-box/i.test(xml)) {
+    return xml
+      .replace(/<w:r\b[^>]*>\s*<w:br\b[^>]*w:type="column"[^>]*\/?>\s*<\/w:r>/gi, '')
+      .replace(/<w:br\b[^>]*w:type="column"[^>]*\/?>/gi, '');
+  }
   const visible = [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)]
     .map((m) => m[1])
     .join(' ')
@@ -1388,6 +1550,7 @@ const flattenIEPFIndemnityFlow = (xml) => {
  */
 const fixIEPFIndemnityBondLayout = (xml) => {
   if (!xml) return xml;
+  if (/iepf-box/i.test(xml)) return xml;
   const isIEPFBond =
     /Investor Education and Protection Fund Authority/i.test(xml) &&
     (/Indemnity Bond/i.test(xml) || /\[Total Dividend Amount\]/i.test(xml) || /\[Total Shares\]/i.test(xml));
@@ -1523,8 +1686,31 @@ const fixIEPFIndemnityBondLayout = (xml) => {
 
   result = result.replace(/<w:drawing>\s*<\/w:drawing>/g, '');
   result = result.replace(/<w:r\b[^>]*>\s*<\/w:r>/g, '');
+  result = result.replace(/<w:r\b[^>]*>\s*<w:br\b[^>]*w:type="column"[^>]*\/?>\s*<\/w:r>/gi, '');
+  result = result.replace(/<w:br\b[^>]*w:type="column"[^>]*\/?>/gi, '');
 
-  result = flattenIEPFIndemnityFlow(result);
+  // Replace the fragmented multi-column body with inline bordered box tables
+  // so all 4 input boxes stay visible in both Microsoft Word and docx-preview.
+  const paras = [];
+  const pRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  let pm;
+  while ((pm = pRe.exec(result))) {
+    paras.push({
+      start: pm.index,
+      end: pm.index + pm[0].length,
+      text: iepfParaPlain(pm[0]).replace(/\s+/g, ' ').trim(),
+    });
+  }
+  const firstBody = paras.findIndex((p) => /In\s+consideration\s+of\s+the\s+payment/i.test(p.text));
+  const firstSig = paras.findIndex((p) => /^Signature$/i.test(p.text));
+  if (firstBody >= 0 && firstSig > firstBody) {
+    result =
+      result.slice(0, paras[firstBody].start) +
+      buildIEPFIndemnityBodyXml(isMultiple) +
+      result.slice(paras[firstSig].start);
+  } else {
+    result = flattenIEPFIndemnityFlow(result);
+  }
   result = normalizeIEPFIndemnitySpacing(result);
 
   return result;
@@ -1916,7 +2102,7 @@ const sanitizeTemplateZip = (zip, options = {}) => {
     const file = zip.files[filePath];
     if (!file) return;
     const content = file.asText();
-    const cleaned = sanitizeTemplateXmlArtifacts(content);
+    const cleaned = fixSh13WitnessTable(sanitizeTemplateXmlArtifacts(content));
     if (cleaned !== content) {
       zip.file(filePath, cleaned);
     }
@@ -2020,10 +2206,6 @@ const dedupeNameMismatchParagraphText = (text) => {
     (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s*&\s*/, ' & ')}${tail}`
   );
   t = t.replace(
-    /((?:Aadhaar|Aadhar) and PAN as\s+)(.+?)(\s+s\/o\s*\/\s*w\/o)/i,
-    (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s*&\s*/, ' & ')}${tail}`
-  );
-  t = t.replace(
     /(name appears as\s+)(.+?)(\s*\.)/i,
     (_, lead, names, tail) => `${lead}${uniqueJoinedNames(names, /\s+or\s+/i, ' or ')}${tail}`
   );
@@ -2033,8 +2215,8 @@ const dedupeNameMismatchParagraphText = (text) => {
 /**
  * Name Mismatch SELF affidavits list Aadhaar/PAN/CML/Bank/Passport/Cert in
  * one clause. When several fields hold the same spelling, print that name
- * once; append any different spelling after "&" (point 3 / KYC) or "or"
- * (customary documents).
+ * once in the closing declaration. Point 1 always keeps both the Aadhaar
+ * name and the PAN name.
  */
 const dedupeNameMismatchAffidavitNames = (xml) => {
   if (
@@ -2073,8 +2255,83 @@ const cleanupIEPFIndemnityPopulatedXml = (xml) => {
   });
 };
 
+/**
+ * Annexure 4 starts Part B (and, on the single-claimant form, Part D) on a
+ * new page. After empty share rows are removed, that leaves a large blank
+ * gap. Keep those parts in the same flow as the previous part.
+ */
+const tightenAnnexure4SectionBreaks = (xml) => {
+  if (!xml) return xml;
+  const plain = xml.replace(/<[^>]+>/g, '');
+  if (!/BOND OF INDEMNITY/i.test(plain) || !/DETAILS OF HOLDING/i.test(plain)) {
+    return xml;
+  }
+  return xml.replace(/<w:sectPr\b([^>]*)>([\s\S]*?)<\/w:sectPr>/g, (sect, attrs, inner) => {
+    if (!/<w:pgSz\b/.test(inner)) return sect;
+    let body = inner.replace(/<w:type\b[^>]*\/>/gi, '');
+    body = body.replace(/<w:type\b[^>]*>[\s\S]*?<\/w:type>/gi, '');
+    return `<w:sectPr${attrs}><w:type w:val="continuous"/>${body}</w:sectPr>`;
+  });
+};
+
+const sh13Cell = (text, width, extraPr = '') => {
+  const body = String(text || '')
+    .split('\n')
+    .map((line) => `<w:p><w:pPr><w:spacing w:before="40" w:after="40"/></w:pPr><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXmlText(line)}</w:t></w:r></w:p>`)
+    .join('');
+  return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${extraPr}<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="4" w:space="0" w:color="000000"/></w:tcBorders><w:vAlign w:val="center"/></w:tcPr>${body}</w:tc>`;
+};
+
+/**
+ * SH-13 witness block uses a vertical merge plus a spacer row. After download
+ * Word drops the Date cell onto its own row under the table. Rebuild it as
+ * three rows: name, address, and pin with Date beside the pin.
+ */
+/**
+ * The SH-13 instruction list is a floating table pinned to a fixed page position.
+ * After populate it sits on top of the "Form SH-13 - INSTRUCTIONS" heading.
+ * Drop the float so the list continues under that heading.
+ */
+const unfloatSh13Instructions = (xml) => {
+  if (!xml || !/INSTRUCTIONS/i.test(xml)) return xml;
+  return xml.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
+    const plain = table.replace(/<[^>]+>/g, ' ');
+    if (!/Nomination can be made only by individuals/i.test(plain)) return table;
+    return table.replace(/<w:tblpPr\b[^>]*\/>/g, '');
+  });
+};
+
+const fixSh13WitnessTable = (xml) => {
+  if (!xml || !/Name of Witness/i.test(xml)) return xml;
+  return xml.replace(/<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>/g, (table) => {
+    const plain = table.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    if (!/Name of Witness/i.test(plain) || !/Address of Witness/i.test(plain) || !/\bDate\b/.test(plain)) {
+      return table;
+    }
+    const tags = [...plain.matchAll(/\[[^\]\n]{1,80}\]/g)].map((m) => m[0]);
+    const name = tags.find((t) => /witness name/i.test(t)) || '[Nominee Witness Name]';
+    const address = tags.find((t) => /witness address/i.test(t)) || '[Nominee Witness Address]';
+    const pin = tags.find((t) => /witness pin/i.test(t)) || '[Nominee Witness PIN]';
+    const rows = [
+      `<w:tr>${sh13Cell('Name of Witness', 2400)}${sh13Cell(name, 4600)}${sh13Cell('Signature', 3200, '<w:vMerge w:val="restart"/>')}</w:tr>`,
+      `<w:tr>${sh13Cell('Address of Witness', 2400)}${sh13Cell(address, 4600)}${sh13Cell('', 3200, '<w:vMerge/>')}</w:tr>`,
+      `<w:tr>${sh13Cell('', 2400)}${sh13Cell(`Pin: ${pin}`, 4600)}${sh13Cell('Date', 3200)}</w:tr>`,
+    ].join('');
+    const grid = '<w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="4600"/><w:gridCol w:w="3200"/></w:tblGrid>';
+    if (/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/.test(table)) {
+      return table
+        .replace(/<w:tblGrid>[\s\S]*?<\/w:tblGrid>/, grid)
+        .replace(/<w:tr\b[\s\S]*?<\/w:tr>/g, '')
+        .replace('</w:tbl>', `${rows}</w:tbl>`);
+    }
+    return table.replace('</w:tbl>', `${grid}${rows}</w:tbl>`);
+  });
+};
+
 const postProcessDocumentXml = (xml) => {
   let result = xml;
+  result = unfloatSh13Instructions(result);
+  result = tightenAnnexure4SectionBreaks(result);
   result = sanitizeTemplateXmlArtifacts(result);
   result = result.replace(/undefined|null/gi, '');
   result = normalizeOversizedBodyFonts(result);
@@ -2123,13 +2380,118 @@ const postProcessDocxZip = (zip) => {
   return zip;
 };
 
+/**
+ * DCRF forms have 8 boxes after DP ID and 8 after Client ID.
+ * Writes one character into each box.
+ */
+const fillDcrfDpClientBoxes = (xml, dpId, clientId) => {
+  const dp = String(dpId || '').replace(/[\s-]/g, '').toUpperCase();
+  const client = String(clientId || '').replace(/[\s-]/g, '').toUpperCase();
+  if (!dp && !client) return xml;
+
+  const writeBoxes = (rowXml, value, placeholderPrefix) => {
+    let cellIndex = 0;
+    return rowXml.replace(/<w:tc[\s>][\s\S]*?<\/w:tc>/g, (cell) => {
+      cellIndex += 1;
+      if (cellIndex === 1) return cell;
+      const ch = value[cellIndex - 2] || '';
+      const token = `[${placeholderPrefix}${cellIndex - 1}]`;
+      if (cell.includes(token)) return cell.replace(token, ch);
+      const visible = cell.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+      if (visible) return cell;
+      return cell.replace('</w:p>', `<w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>${ch}</w:t></w:r></w:p>`);
+    });
+  };
+
+  return xml.replace(/<w:tr[\s>][\s\S]*?<\/w:tr>/g, (row) => {
+    const text = row.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const bare = text.replace(/\[(DP|CL)\d\]/g, '').replace(/\s+/g, ' ').trim();
+    if (bare === 'DP ID') return writeBoxes(row, dp, 'DP');
+    if (bare === 'Client ID') return writeBoxes(row, client, 'CL');
+    return row;
+  });
+};
+
+/** Templates the team marked as not for use. Hidden from template selection. */
+const isRetiredTemplateFile = (file) => {
+  const base = String(file || '').split(/[/\\]/).pop().toLowerCase();
+
+  if (base.includes('address mismatch')) return true;
+  if (base === 'affidavit cum indemnity bond trans single claimant.docx') {
+    return true;
+  }
+  if (base.includes('sebi') && base.includes('isr-4')) return true;
+  if (base.includes('isr-1') && base.includes('fixed')) return true;
+  if (/^isr-4[\s_.-]/.test(base)) return true;
+  if (base.includes('isr-5')) return true;
+  if (/annexure[\s_-]*[def](?:[\s_.-]|$)/.test(base)) return true;
+  if (/form[\s_-]*[ab]\b/.test(base)) return true;
+  if (/^sh13\.docx$/.test(base)) return true;
+
+  return false;
+};
+
 const isSelectableTemplateFile = (file) => {
   if (!file || String(file).startsWith('~$')) return false;
   if (!/\.docx$/i.test(file)) return false;
   const lower = String(file).toLowerCase();
   if (lower.includes('backup') || lower.includes('_restored')) return false;
   if (String(file).includes('--')) return false;
+  if (isRetiredTemplateFile(file)) return false;
   return true;
+};
+
+const convertNumberToWords = (num) => {
+  if (num === null || num === undefined || num === '') return '';
+  const parsed = parseInt(String(num).replace(/,/g, '').trim(), 10);
+  if (isNaN(parsed) || parsed < 0) return '';
+  if (parsed === 0) return 'Zero Only';
+
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const numToWordsLessThanThousand = (n) => {
+    let str = '';
+    if (n >= 100) {
+      str += ones[Math.floor(n / 100)] + ' Hundred ';
+      n %= 100;
+    }
+    if (n >= 20) {
+      str += tens[Math.floor(n / 10)] + ' ';
+      n %= 10;
+    }
+    if (n > 0) {
+      str += ones[n] + ' ';
+    }
+    return str.trim();
+  };
+
+  let n = parsed;
+  let words = '';
+
+  const crore = Math.floor(n / 10000000);
+  n %= 10000000;
+  const lakh = Math.floor(n / 100000);
+  n %= 100000;
+  const thousand = Math.floor(n / 1000);
+  n %= 1000;
+  const remainder = n;
+
+  if (crore > 0) {
+    words += numToWordsLessThanThousand(crore) + ' Crore ';
+  }
+  if (lakh > 0) {
+    words += numToWordsLessThanThousand(lakh) + ' Lakh ';
+  }
+  if (thousand > 0) {
+    words += numToWordsLessThanThousand(thousand) + ' Thousand ';
+  }
+  if (remainder > 0) {
+    words += numToWordsLessThanThousand(remainder) + ' ';
+  }
+
+  return (words.trim() + ' Only').replace(/\s+/g, ' ');
 };
 
 const toDisplayTemplateName = (filename) => {
@@ -2141,10 +2503,23 @@ const toDisplayTemplateName = (filename) => {
   if (lower.includes('form isr-4') && lower.includes('transposition')) {
     return 'Form ISR-4 Transposition';
   }
+  if (lower.includes('form isr-4') && lower.includes('new template')) {
+    return 'Form ISR-4 (New Template)';
+  }
+  if (lower.includes('isr3') || lower.includes('isr-3')) {
+    return 'Form ISR-3';
+  }
   if (lower.includes('iepf') && lower.includes('indemnity')) {
     if (lower.includes('multiple')) return 'Indemnity Bond IEPF - Multiple Claimant';
     if (lower.includes('single')) return 'Indemnity Bond IEPF - Single Claimant';
     return 'Indemnity Bond IEPF';
+  }
+  if (lower.includes('annexure 2') || lower.includes('annexure_2')) {
+    if (lower.includes('multiple') && (lower.includes('no other') || lower.includes('no legal'))) return 'Annexure 2 - Multiple Claimant & No other Legal Heirs';
+    if (lower.includes('multiple') && lower.includes('other legal')) return 'Annexure 2 - Multiple Claimant with other Legal Heirs';
+    if (lower.includes('single') && (lower.includes('no other') || lower.includes('no legal'))) return 'Annexure 2 - Single Claimant & No other Legal Heirs';
+    if (lower.includes('single') && lower.includes('other legal')) return 'Annexure 2 - Single Claimant with other Legal Heirs';
+    return 'Annexure 2';
   }
   if (lower.includes('annexure 3') || lower.includes('annexure_3')) {
     if (lower.includes('multiple')) return 'Annexure 3 - Multiple Claimant';
@@ -2152,8 +2527,9 @@ const toDisplayTemplateName = (filename) => {
     return 'Annexure 3';
   }
   if (lower.includes('annexure 4') || lower.includes('annexure_4')) {
+    if (lower.includes('multiple') && (lower.includes('no legal') || lower.includes('no legal heir') || lower.includes('no other'))) return 'Annexure 4 - Multiple Claimant & No Legal Heirs';
     if (lower.includes('multiple') && lower.includes('other legal')) return 'Annexure 4 - Multiple Claimant with other Legal Heirs';
-    if (lower.includes('single') && (lower.includes('no legal') || lower.includes('no legal heir'))) return 'Annexure 4 - Single Claimant & No Legal Heirs';
+    if (lower.includes('single') && (lower.includes('no legal') || lower.includes('no legal heir') || lower.includes('no other'))) return 'Annexure 4 - Single Claimant & No Legal Heirs';
     if (lower.includes('single') && lower.includes('other legal')) return 'Annexure 4 - Single Claimant with other Legal Heirs';
     return 'Annexure 4';
   }
@@ -2164,7 +2540,26 @@ const toDisplayTemplateName = (filename) => {
     if (lower.includes('single') && lower.includes('other legal')) return 'Annexure 5 - Single Claimant with other Legal Heirs';
     return 'Annexure 5';
   }
+  if (lower.includes('annexure b') || lower.includes('annexure_b')) {
+    const cMatch = lower.match(/claimant\s*c(\d+)/i) || lower.match(/\bc(\d+)\b/i);
+    const lhMatch = lower.match(/\blh(\d+)\b/i);
+    if (cMatch) return `ANNEXURE B - Affidavit Claimant C${cMatch[1]}`;
+    if (lhMatch) return `ANNEXURE B - Affidavit LH${lhMatch[1]}`;
+    return 'ANNEXURE B - Affidavit';
+  }
+  if (lower.includes('dcrf')) {
+    const isCdsl = lower.includes('cdsl');
+    const isNsdl = lower.includes('nsdl');
+    const isMultiple = lower.includes('multiple');
+    const system = isCdsl ? 'CDSL' : isNsdl ? 'NSDL' : '';
+    const claimantType = isMultiple ? 'Multiple Claimant' : 'Single Claimant';
+    return `DCRF ${system} - ${claimantType}`.trim();
+  }
+  if (lower.includes('affidavit cum indemnity bond') && lower.includes('trans single')) {
+    return 'Affidavit Cum Indemnity Bond - Trans Single Claimant';
+  }
   return raw
+    .replace(/\s*\(\d+\)\.docx$/i, '.docx')
     .replace(/_Template\.docx$/i, '')
     .replace(/\.docx$/i, '')
     .replace(/_/g, ' ')
@@ -2202,8 +2597,11 @@ module.exports = {
   removeEmptyLayoutDrawings,
   postProcessDocumentXml,
   postProcessDocxZip,
+  fillDcrfDpClientBoxes,
+  isRetiredTemplateFile,
   isSelectableTemplateFile,
   toDisplayTemplateName,
   toPopulatedDownloadName,
   fixIsr4TranspositionSectionCTable,
+  convertNumberToWords,
 };

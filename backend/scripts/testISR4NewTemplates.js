@@ -20,7 +20,7 @@ const assert = (cond, msg) => {
   if (!cond) throw new Error(msg);
 };
 
-assert(isSelectableTemplateFile('Form ISR-4 - SEBI Format_Template.DOCX'), 'select .DOCX');
+assert(!isSelectableTemplateFile('Form ISR-4 - SEBI Format_Template.DOCX'), 'SEBI format retired from selection');
 assert(isSelectableTemplateFile('Form ISR-4_Transposition.docx'), 'select transposition');
 assert(!isSelectableTemplateFile('~$ISR-4_Template.docx'), 'skip lock file');
 assert(

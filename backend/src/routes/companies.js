@@ -13,6 +13,7 @@ const {
   addJointHolder,
   removeJointHolder,
   updateReviewerComment,
+  updateOwnerCommentReply,
   approveCompanyReview,
   rejectCompanyReview,
   duplicateCompany,
@@ -70,6 +71,9 @@ router.get('/reviewer/stats', getReviewerStats);
 
 // Update reviewer comment for a field
 router.patch('/:companyId/reviewer-comment', updateReviewerComment);
+
+// Case owner reply to a reviewer comment for a field
+router.patch('/:companyId/comment-reply', updateOwnerCommentReply);
 
 // Assign company for data review (round-robin)
 router.post('/:companyId/assign-data-review', assignForDataReview);

@@ -35,6 +35,11 @@ module.exports = (sequelize) => {
       type: DataTypes.TEXT,
       allowNull: true,
       comment: 'Comments from data reviewer about this specific field'
+    },
+    owner_reply: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'Reply from case owner addressing the data reviewer comment'
     }
   }, {
     tableName: 'company_values',
