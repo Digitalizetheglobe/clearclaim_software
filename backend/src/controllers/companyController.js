@@ -15,7 +15,8 @@ const {
 } = require('../utils/reviewAssignment');
 const {
   getTemplateReviewerInclude,
-  isTemplateReviewerColumnAvailable
+  isTemplateReviewerColumnAvailable,
+  isOwnerReplyColumnAvailable
 } = require('../utils/companySchemaFeatures');
 const { recordCompanyStatusChange } = require('../utils/companyStatusHistory');
 
@@ -805,7 +806,7 @@ const updateReviewerComment = async (req, res) => {
 
     if (!created) {
       companyValue.reviewer_comment = reviewer_comment || null;
-      if (!companyValue.reviewer_comment) {
+      if (!companyValue.reviewer_comment && isOwnerReplyColumnAvailable()) {
         companyValue.owner_reply = null;
       }
       companyValue.last_updated_by = reviewerIdInt;
@@ -839,6 +840,12 @@ const updateOwnerCommentReply = async (req, res) => {
     const companyIdInt = parseInt(companyId, 10);
     if (isNaN(companyIdInt)) {
       return res.status(400).json({ error: 'Invalid company ID' });
+    }
+
+    if (!isOwnerReplyColumnAvailable()) {
+      return res.status(503).json({
+        error: 'Comment reply feature is unavailable until the owner_reply column is added to company_values.'
+      });
     }
 
     const company = await Company.findByPk(companyIdInt);

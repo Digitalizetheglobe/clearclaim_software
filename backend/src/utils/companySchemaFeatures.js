@@ -6,6 +6,7 @@ const {
 
 let templateReviewerColumnAvailable = false;
 let statusDeadlineDaysColumnAvailable = false;
+let ownerReplyColumnAvailable = false;
 
 async function columnExists(sequelize, table, column) {
   const [rows] = await sequelize.query(
@@ -41,9 +42,29 @@ async function ensureCompanyStatusSchema(sequelize) {
   }
 }
 
+async function ensureCompanyValueOwnerReplySchema(sequelize) {
+  try {
+    await sequelize.query(`
+      ALTER TABLE company_values
+      ADD COLUMN IF NOT EXISTS owner_reply TEXT NULL
+    `);
+  } catch (error) {
+    const message = error?.message || '';
+    if (message.includes('must be owner')) {
+      console.warn(
+        'Cannot auto-add company_values.owner_reply (DB user lacks ownership). ' +
+        'Run: ALTER TABLE company_values ADD COLUMN IF NOT EXISTS owner_reply TEXT NULL; as the RDS master user.'
+      );
+    } else {
+      console.warn('Company values owner_reply schema migration skipped:', message);
+    }
+  }
+}
+
 async function initializeCompanySchemaFeatures(sequelize, models) {
   const Company = models?.Company;
   const CompanyStatus = models?.CompanyStatus;
+  const CompanyValue = models?.CompanyValue;
 
   try {
     await ensureCompanySchema(sequelize);
@@ -60,6 +81,7 @@ async function initializeCompanySchemaFeatures(sequelize, models) {
   }
 
   await ensureCompanyStatusSchema(sequelize);
+  await ensureCompanyValueOwnerReplySchema(sequelize);
 
   try {
     await ensureCompanyNotesSchema(sequelize);
@@ -97,6 +119,11 @@ async function initializeCompanySchemaFeatures(sequelize, models) {
     'company_statuses',
     'deadline_days'
   );
+  ownerReplyColumnAvailable = await columnExists(
+    sequelize,
+    'company_values',
+    'owner_reply'
+  );
 
   if (!templateReviewerColumnAvailable && Company) {
     if (Company.rawAttributes?.template_reviewer_id) {
@@ -120,9 +147,22 @@ async function initializeCompanySchemaFeatures(sequelize, models) {
     console.log('Company status schema verified (deadline_days)');
   }
 
+  if (!ownerReplyColumnAvailable && CompanyValue) {
+    if (CompanyValue.rawAttributes?.owner_reply) {
+      CompanyValue.removeAttribute('owner_reply');
+    }
+    console.warn(
+      'company_values.owner_reply is missing — company values API works, ' +
+      'but case owner comment replies are disabled until the column is added.'
+    );
+  } else if (ownerReplyColumnAvailable) {
+    console.log('Company values schema verified (owner_reply)');
+  }
+
   return {
     templateReviewerColumnAvailable,
-    statusDeadlineDaysColumnAvailable
+    statusDeadlineDaysColumnAvailable,
+    ownerReplyColumnAvailable
   };
 }
 
@@ -132,6 +172,10 @@ function isTemplateReviewerColumnAvailable() {
 
 function isStatusDeadlineDaysColumnAvailable() {
   return statusDeadlineDaysColumnAvailable;
+}
+
+function isOwnerReplyColumnAvailable() {
+  return ownerReplyColumnAvailable;
 }
 
 function getTemplateReviewerInclude(User) {
@@ -153,6 +197,7 @@ module.exports = {
   initializeCompanySchemaFeatures,
   isTemplateReviewerColumnAvailable,
   isStatusDeadlineDaysColumnAvailable,
+  isOwnerReplyColumnAvailable,
   getTemplateReviewerInclude,
   getCompanyListAttributes
 };
